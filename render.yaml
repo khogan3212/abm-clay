@@ -1,0 +1,46 @@
+services:
+  - type: web
+    name: abm-clay
+    runtime: python
+    plan: starter
+    region: oregon
+    buildCommand: pip install -e .
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.13"
+      - key: DATABASE_URL
+        fromDatabase:
+          name: abm-clay
+          property: connectionString
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_MODEL
+        value: gemini-2.5-flash
+      - key: SLACK_INCOMING_WEBHOOK_URL
+        sync: false
+      - key: SLACK_BOT_TOKEN
+        sync: false
+      - key: SLACK_SIGNING_SECRET
+        sync: false
+      - key: SLACK_APPROVAL_CHANNEL_ID
+        sync: false
+      - key: GONG_BASE_URL
+        value: https://api.gong.io
+      - key: GONG_API_KEY
+        sync: false
+      - key: GONG_FLOW_ID
+        sync: false
+      - key: DEFAULT_SDR_EMAIL
+        value: ""
+      - key: SERVICE_TOKEN
+        generateValue: true
+      - key: LOG_LEVEL
+        value: info
+
+databases:
+  - name: abm-clay
+    region: oregon
+    plan: free
+    postgresMajorVersion: 18

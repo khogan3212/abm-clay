@@ -1,0 +1,28 @@
+{
+  "prospect": {
+    "first_name": "Ada",
+    "last_name": "Lovelace",
+    "email": "ada@example.com",
+    "title": "VP Engineering"
+  },
+  "signal": {
+    "type": "hiring_intelligence",
+    "detected_at": "2026-05-15T12:00:00Z",
+    "context": {
+      "roles": [
+        {
+          "title": "Director of Growth",
+          "seniority": "Director",
+          "status": "open"
+        }
+      ],
+      "hiring_velocity": "single_role"
+    }
+  },
+  "company": {
+    "name": "Analytic Engine Inc",
+    "domain": "analytic-engine.example",
+    "employee_count": 250
+  },
+  "assigned_sdr": "rep@example.com"
+}
