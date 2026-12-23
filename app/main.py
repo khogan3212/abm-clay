@@ -2,6 +2,8 @@ import logging
 from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI
+from fastapi.openapi.docs import get_swagger_ui_html
+from fastapi.responses import HTMLResponse
 
 from app.auth import require_token
 from app.config import settings
@@ -24,9 +26,20 @@ async def lifespan(app: FastAPI):
     yield
 
 
-app = FastAPI(title="ABM Clay", version="0.1.0", lifespan=lifespan)
+# FastAPI's own docs pages are open to everyone, so they are off and replaced below.
+app = FastAPI(title="ABM Clay", version="0.1.0", lifespan=lifespan, openapi_url=None)
 app.include_router(clay.router, dependencies=[Depends(require_token)])
 app.include_router(admin.router, dependencies=[Depends(require_token)])
+
+
+@app.get("/openapi.json", include_in_schema=False, dependencies=[Depends(require_token)])
+def openapi() -> dict:
+    return app.openapi()
+
+
+@app.get("/docs", include_in_schema=False, dependencies=[Depends(require_token)])
+def docs() -> HTMLResponse:
+    return get_swagger_ui_html(openapi_url="/openapi.json", title=app.title)
 
 
 @app.get("/health")

@@ -1,7 +1,7 @@
 [project]
 name = "abm-clay"
 version = "0.1.0"
-description = "Clay signal → Gemini draft → Slack approval → Gong Engage"
+description = "Clay signal → Gemini draft → human approval → Gong Engage"
 requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.115",

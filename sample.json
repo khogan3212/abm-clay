@@ -3,7 +3,8 @@
     "first_name": "Ada",
     "last_name": "Lovelace",
     "email": "ada@example.com",
-    "title": "VP Engineering"
+    "title": "VP Engineering",
+    "crm_id": "SAMPLE-CONTACT-1"
   },
   "signal": {
     "type": "hiring_intelligence",

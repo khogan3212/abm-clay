@@ -14,8 +14,9 @@ class Settings(BaseSettings):
     slack_signing_secret: str = ""
     slack_approval_channel_id: str = ""
 
-    gong_base_url: str = "https://api.gong.io"
-    gong_api_key: str = ""
+    gong_base_url: str = ""  # each company has its own, e.g. https://us-12345.api.gong.io
+    gong_access_key: str = ""
+    gong_access_key_secret: str = ""
     gong_flow_id: str = ""
 
     default_sdr_email: str = ""

@@ -1,38 +1,28 @@
-# Gong Engage API — Integration Notes
+# Gong Engage API: integration notes
 
-The three endpoints we use, in order, after an SDR clicks **Approve** in Slack.
+`app/gong.py` follows Gong's public API reference, read in December 2026. **It has never been run against a live Gong account.** Run the test plan below before turning on approvals.
 
-> ⚠️ **Confirm access first.** The Gong Engage API is gated. Before turning on approvals, hit each endpoint with a known-good payload from your terminal. The most likely failure mode is `403` on `content-override` — test that one *first*, not last.
+- [Get flow details](https://help.gong.io/apidocs/get-flow-details)
+- [Add prospects to a flow](https://help.gong.io/apidocs/assign-prospects-to-a-flow)
 
----
+## Access
 
-## 1. Create prospect
+Each company has its own base URL, such as `https://us-12345.api.gong.io`. A Gong tech admin finds it on the API page in the admin settings and creates an access key and secret there. The client sends them as HTTP Basic auth.
+
+The API adds people by their CRM contact or lead ID, so the prospect must already be in the CRM that Gong syncs with. This client does not create prospects. Clay sends the ID as `prospect.crm_id`.
+
+## 1. Read the flow
 
 ```
-POST {{GONG_BASE_URL}}/v2/prospects
-Authorization: Bearer {{GONG_API_KEY}}
-Content-Type: application/json
+POST {{GONG_BASE_URL}}/v2/flows/steps
+{ "flowIds": ["{{GONG_FLOW_ID}}"] }
 ```
 
-```json
-{
-  "firstName": "Ada",
-  "lastName": "Lovelace",
-  "emailAddress": "ada@example.com",
-  "linkedInUrl": "https://linkedin.com/in/adalovelace",
-  "phoneNumbers": [{ "type": "WORK", "number": "+15550100" }],
-  "title": "VP Engineering",
-  "companyName": "Analytic Engine Inc"
-}
-```
+Each step has a `stepOrder`, an `action` and `isReply`. The client counts the steps that send email (`SEND_EMAIL`, `AUTO_SEND_EMAIL`). If the count is not exactly 4, it refuses to enroll, because a step without our copy would send the flow's own template.
 
-Response: `{ "prospectId": "..." }` — capture this for the next two calls.
+Call, LinkedIn and custom steps keep the flow's own text. The generated call hook and LinkedIn copy are not sent to Gong.
 
-**Common errors:** `409 duplicate` if the prospect already exists; fall through to a `GET /v2/prospects?email=...` lookup if you see this.
-
----
-
-## 2. Assign to flow
+## 2. Enroll, with the copy in the same request
 
 ```
 POST {{GONG_BASE_URL}}/v2/flows/prospects/assign
@@ -40,64 +30,49 @@ POST {{GONG_BASE_URL}}/v2/flows/prospects/assign
 
 ```json
 {
-  "flowId": "{{TARGET_FLOW_ID}}",
-  "prospectIds": ["<from step 1>"],
-  "ownerEmail": "rep@example.com"
+  "crmProspectsIds": ["<prospect.crm_id>"],
+  "flowId": "{{GONG_FLOW_ID}}",
+  "flowInstanceOwnerEmail": "rep@example.com",
+  "overrides": {
+    "steps": [
+      { "number": 1, "subject": "...", "body": "<div>...</div>" }
+    ]
+  }
 }
 ```
 
-Skipping this step (for the **Edit** branch) leaves the prospect in Gong unassigned — they'll appear in the owner's "Prospects" view but won't auto-send.
+- `number` is the step's `stepOrder`. Gong answers 400 if it does not match a step.
+- `body` is HTML. The client escapes the draft and turns line breaks into `<br>`.
+- Gong refuses a `subject` on a reply step, so the client leaves it out there.
+- A step override has a number, a subject and a body, and no delay. The draft's `send_after_days` is therefore not sent. The flow's own delays (`daysFromPreviousStep` in the first call) apply, so set them in Gong.
+- `overrides` is in beta at Gong.
 
----
+## What the answer means
 
-## 3. Content overrides (per step)
+| Gong's answer | The draft |
+|---|---|
+| Prospect listed in `prospectsAssigned` | `approved` |
+| 4xx, or prospect listed in `prospectsNotAssigned`, or never connected | Goes back to waiting. The reason is in `last_error`. |
+| Timeout after sending, 5xx, or an answer that makes no sense | `check_gong`. Blocked until a person calls `/resolve`. |
 
-This is the API call that injects the Gemini-generated copy into the actual flow steps.
+Two limits to know about:
 
-```
-PUT {{GONG_BASE_URL}}/v2/flows/prospects/content-override
-```
+- The answer does not list the overrides, so the client cannot confirm them afterwards. It relies on Gong's documented behavior and on the check in step 1. If somebody adds an email step between the two calls, that step would use the flow's text.
+- `flowInstanceStatus: Pending` means Gong has not found the CRM ID yet. The draft counts as approved, and the status is in the response.
 
-```json
-{
-  "flowId": "{{TARGET_FLOW_ID}}",
-  "prospectId": "<from step 1>",
-  "overrides": [
-    { "stepIndex": 1, "subject": "...", "body": "..." },
-    { "stepIndex": 2, "subject": "...", "body": "..." },
-    { "stepIndex": 3, "subject": "...", "body": "..." },
-    { "stepIndex": 4, "subject": "...", "body": "..." }
-  ]
-}
-```
-
-**Gotchas:**
-- `stepIndex` is 1-based in most Gong responses but check your tenant — `app/gong.py` assumes it.
-- If the flow has a LinkedIn or call step, Gong expects different fields (`note`, `script`) instead of `subject`/`body`. The client needs a per-step-type mapper before this call.
-- Overrides are silently ignored if the step type doesn't match — log the response and check for `appliedOverrides` count.
-
----
-
-## Test plan (run before turning on approvals)
+## Test plan (use a test contact and a test flow)
 
 ```bash
-# 1. Create a test prospect (use a dev email)
-curl -X POST "$GONG_BASE_URL/v2/prospects" \
-  -H "Authorization: Bearer $GONG_API_KEY" \
+# 1. Read the flow. Expect 4 email steps.
+curl -u "$GONG_ACCESS_KEY:$GONG_ACCESS_KEY_SECRET" "$GONG_BASE_URL/v2/flows/steps" \
   -H "Content-Type: application/json" \
-  -d '{"firstName":"Test","lastName":"Prospect","emailAddress":"test@example.com"}'
+  -d '{"flowIds":["<flow id>"]}'
 
-# 2. Assign — replace IDs from response and your flow
-curl -X POST "$GONG_BASE_URL/v2/flows/prospects/assign" \
-  -H "Authorization: Bearer $GONG_API_KEY" \
+# 2. Enroll a contact you own, with copy for step 1 only
+curl -u "$GONG_ACCESS_KEY:$GONG_ACCESS_KEY_SECRET" "$GONG_BASE_URL/v2/flows/prospects/assign" \
   -H "Content-Type: application/json" \
-  -d '{"flowId":"<id>","prospectIds":["<id>"],"ownerEmail":"rep@example.com"}'
-
-# 3. Override step 1 only
-curl -X PUT "$GONG_BASE_URL/v2/flows/prospects/content-override" \
-  -H "Authorization: Bearer $GONG_API_KEY" \
-  -H "Content-Type: application/json" \
-  -d '{"flowId":"<id>","prospectId":"<id>","overrides":[{"stepIndex":1,"subject":"hello","body":"world"}]}'
+  -d '{"crmProspectsIds":["<crm id>"],"flowId":"<flow id>","flowInstanceOwnerEmail":"<rep email>",
+       "overrides":{"steps":[{"number":1,"subject":"hello","body":"<div>world</div>"}]}}'
 ```
 
-If any of these `403` or `404`, stop and check API entitlements before building the rest.
+Then open the contact's flow in Gong and check that step 1 shows the new copy.

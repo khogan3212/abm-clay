@@ -1,4 +1,10 @@
-from app.signals import _extract_guidance_section, get_signal_context, list_loaded_signals
+from app import signals
+from app.signals import (
+    _drop_placeholders,
+    _extract_guidance_section,
+    get_signal_context,
+    list_loaded_signals,
+)
 
 
 def test_hiring_intelligence_loads():
@@ -9,13 +15,25 @@ def test_hiring_intelligence_loads():
 
 
 def test_stubs_are_not_loaded():
-    """Signal stubs with TODO placeholders should not be loaded into the context map."""
-    loaded = list_loaded_signals()
-    # If a stub got loaded, its first paragraph would start with "(TODO" — that's the filter
-    for slug in loaded:
-        guidance = get_signal_context(slug)
-        first_para = guidance.split("\n\n")[0]
-        assert "(TODO" not in first_para, f"{slug} appears to be a stub but got loaded"
+    assert list_loaded_signals() == ["hiring_intelligence"]
+
+
+def test_half_filled_file_loads_without_its_todo_notes(tmp_path, monkeypatch):
+    (tmp_path / "pixel_intent.md").write_text(
+        "## Outreach guidance for Gemini\n\n### Hooks that work\nAsk about the pixel.\n\n"
+        "### Hooks to avoid\n*(TODO: likely (maybe) anything pushy;\nask the team)*\n\n"
+        "### Tone\nCalm.\n*(TODO)*\n"
+    )
+    monkeypatch.setattr(signals, "SIGNALS_DIR", tmp_path)
+    assert signals._load_all() == {
+        "pixel_intent": "### Hooks that work\nAsk about the pixel.\n\n### Tone\nCalm."
+    }
+
+
+def test_finished_guidance_is_left_alone():
+    path = signals.SIGNALS_DIR / "hiring_intelligence.md"
+    guidance = _extract_guidance_section(path.read_text(encoding="utf-8"))
+    assert _drop_placeholders(guidance) == guidance
 
 
 def test_extract_guidance_section():

@@ -1,174 +1,121 @@
-"""Unit tests for app/gong.py. Mocks httpx; no real Gong calls."""
+"""The Gong client against a fake that follows Gong's public API reference."""
 
-from unittest.mock import MagicMock, patch
+import base64
 
+import httpx
 import pytest
 
 from app import gong
-from app.schemas import Company, EmailStep, GeneratedDraft, Prospect
+from app.schemas import GeneratedDraft
 
 
 @pytest.fixture
-def sample_prospect() -> Prospect:
-    return Prospect(
-        first_name="Ada",
-        last_name="Lovelace",
-        email="ada@example.com",
-        title="VP Engineering",
-        linkedin_url="https://linkedin.com/in/adalovelace",
-    )
+def enroll(fake_gong, fake_generated_draft):
+    draft = GeneratedDraft(**fake_generated_draft)
+    return lambda: gong.enroll_prospect("crm-1", draft, "rep@example.com", "100")
 
 
-@pytest.fixture
-def sample_company() -> Company:
-    return Company(name="Analytic Engine Inc", domain="analytic-engine.example")
+def test_enrolls_with_the_copy_in_one_request(fake_gong, enroll):
+    assert enroll() == {"flow_instance_id": "900", "flow_instance_status": "Running"}
+    assert [path for path, _ in fake_gong.requests] == [
+        "/v2/flows/steps",
+        "/v2/flows/prospects/assign",
+    ]
+    body = fake_gong.enrollments[0]
+    steps = body.pop("overrides")["steps"]
+    assert body == {
+        "crmProspectsIds": ["crm-1"],
+        "flowId": "100",
+        "flowInstanceOwnerEmail": "rep@example.com",
+    }
+    assert [s["number"] for s in steps] == [1, 2, 3, 4]
+    assert steps[0]["subject"] == "Director of Growth at Analytic Engine"
 
 
-@pytest.fixture
-def sample_generated() -> GeneratedDraft:
-    return GeneratedDraft(
-        signal_summary="They posted a Director of Growth role.",
-        email_sequence=[
-            EmailStep(subject="s1", body="b1"),
-            EmailStep(subject="s2", body="b2"),
-            EmailStep(subject="s3", body="b3"),
-            EmailStep(subject="s4", body="b4"),
-        ],
-        call_hook="hook",
-        linkedin_connection="conn",
-        linkedin_inmail="inmail",
-    )
+def test_signs_in_with_the_key_pair():
+    with gong._client() as client:
+        request = next(client.auth.auth_flow(client.build_request("GET", "/")))
+    expected = base64.b64encode(b"key:secret").decode()
+    assert request.headers["Authorization"] == f"Basic {expected}"
 
 
-def _mock_response(
-    status_code: int, json_data: dict | list | None = None, text: str = ""
-) -> MagicMock:
-    m = MagicMock()
-    m.status_code = status_code
-    m.is_success = 200 <= status_code < 300
-    m.json.return_value = json_data
-    m.text = text or (str(json_data) if json_data else "")
-    return m
+def test_copy_goes_to_the_email_steps_as_html(fake_gong, fake_generated_draft):
+    fake_gong.steps = [
+        {"stepOrder": 5, "action": "SEND_EMAIL", "isReply": True},
+        {"stepOrder": 1, "action": "AUTO_SEND_EMAIL", "isReply": False},
+        {"stepOrder": 2, "action": "CALL"},
+        {"stepOrder": 3, "action": "AUTO_SEND_EMAIL", "isReply": False},
+        {"stepOrder": 4, "action": "SEND_EMAIL", "isReply": False},
+    ]
+    fake_generated_draft["email_sequence"][0]["body"] = "Is R&D < sales?\n\nAda"
+    draft = GeneratedDraft(**fake_generated_draft)
+    gong.enroll_prospect("crm-1", draft, "rep@example.com", "100")
+    steps = fake_gong.enrollments[0]["overrides"]["steps"]
+    assert [s["number"] for s in steps] == [1, 3, 4, 5]
+    assert steps[0]["body"] == "<div>Is R&amp;D &lt; sales?<br><br>Ada</div>"
+    assert "subject" not in steps[3]  # Gong refuses a subject on a reply step
 
 
-def test_create_prospect_success(sample_prospect, sample_company):
-    mock_client = MagicMock()
-    mock_client.__enter__.return_value = mock_client
-    mock_client.post.return_value = _mock_response(201, {"prospectId": "prosp_abc123"})
-
-    with patch.object(gong, "_client", return_value=mock_client):
-        pid = gong.create_prospect(sample_prospect, sample_company)
-
-    assert pid == "prosp_abc123"
-    mock_client.post.assert_called_once()
-    call_args = mock_client.post.call_args
-    assert call_args.args[0] == "/v2/prospects"
-    body = call_args.kwargs["json"]
-    assert body["firstName"] == "Ada"
-    assert body["emailAddress"] == "ada@example.com"
-    assert body["linkedInUrl"] == "https://linkedin.com/in/adalovelace"
-    assert body["companyName"] == "Analytic Engine Inc"
+@pytest.mark.parametrize("count", [0, 3, 5])
+def test_refuses_a_flow_that_would_send_template_copy(fake_gong, enroll, count):
+    fake_gong.steps = [
+        {"stepOrder": n + 1, "action": "AUTO_SEND_EMAIL", "isReply": False} for n in range(count)
+    ]
+    with pytest.raises(gong.GongError, match=f"{count} email steps"):
+        enroll()
+    assert fake_gong.enrollments == []
 
 
-def test_create_prospect_duplicate_falls_back_to_lookup(sample_prospect, sample_company):
-    """409 from create → lookup by email."""
-    create_client = MagicMock()
-    create_client.__enter__.return_value = create_client
-    create_client.post.return_value = _mock_response(409, {"error": "duplicate"})
+def _fail(error):
+    def answer(body):
+        raise error("no")
 
-    lookup_client = MagicMock()
-    lookup_client.__enter__.return_value = lookup_client
-    lookup_client.get.return_value = _mock_response(200, [{"prospectId": "prosp_existing"}])
-
-    with patch.object(gong, "_client", side_effect=[create_client, lookup_client]):
-        pid = gong.create_prospect(sample_prospect, sample_company)
-
-    assert pid == "prosp_existing"
+    return answer
 
 
-def test_create_prospect_failure_raises(sample_prospect, sample_company):
-    mock_client = MagicMock()
-    mock_client.__enter__.return_value = mock_client
-    mock_client.post.return_value = _mock_response(403, text="forbidden")
-
-    with patch.object(gong, "_client", return_value=mock_client):
-        with pytest.raises(gong.GongError, match="403"):
-            gong.create_prospect(sample_prospect, sample_company)
+SKIPPED = {
+    "prospectsAssigned": [],
+    "prospectsNotAssigned": [
+        {"crmProspectId": "crm-1", "errorCode": "InvalidState", "errorMessage": "already in flow"}
+    ],
+}
 
 
-def test_assign_to_flow_uses_settings_default(monkeypatch):
-    monkeypatch.setattr(gong.settings, "gong_flow_id", "flow_default")
-
-    mock_client = MagicMock()
-    mock_client.__enter__.return_value = mock_client
-    mock_client.post.return_value = _mock_response(200, {})
-
-    with patch.object(gong, "_client", return_value=mock_client):
-        gong.assign_to_flow("prosp_abc", "rep@example.com")
-
-    body = mock_client.post.call_args.kwargs["json"]
-    assert body["flowId"] == "flow_default"
-    assert body["prospectIds"] == ["prosp_abc"]
-    assert body["ownerEmail"] == "rep@example.com"
-
-
-def test_assign_to_flow_explicit_flow_overrides(monkeypatch):
-    monkeypatch.setattr(gong.settings, "gong_flow_id", "flow_default")
-
-    mock_client = MagicMock()
-    mock_client.__enter__.return_value = mock_client
-    mock_client.post.return_value = _mock_response(200, {})
-
-    with patch.object(gong, "_client", return_value=mock_client):
-        gong.assign_to_flow("prosp_abc", "rep@example.com", flow_id="flow_override")
-
-    body = mock_client.post.call_args.kwargs["json"]
-    assert body["flowId"] == "flow_override"
+@pytest.mark.parametrize(
+    "answer",
+    [
+        lambda body: httpx.Response(403, text="no license"),
+        lambda body: httpx.Response(429, text="slow down"),
+        lambda body: httpx.Response(200, json=SKIPPED),
+        _fail(httpx.ConnectError),
+        _fail(httpx.ConnectTimeout),
+    ],
+)
+def test_not_enrolled(fake_gong, enroll, answer):
+    fake_gong.assign = answer
+    with pytest.raises(gong.GongError):
+        enroll()
 
 
-def test_assign_to_flow_no_flow_id_raises(monkeypatch):
-    monkeypatch.setattr(gong.settings, "gong_flow_id", "")
-    with pytest.raises(gong.GongError, match="no flow_id"):
-        gong.assign_to_flow("prosp_abc", "rep@example.com")
+@pytest.mark.parametrize(
+    "answer",
+    [
+        lambda body: httpx.Response(500, text="oops"),
+        lambda body: httpx.Response(200, text="<html>"),
+        lambda body: httpx.Response(200, json={}),
+        lambda body: httpx.Response(200, json=[]),
+        _fail(httpx.ReadTimeout),
+        _fail(httpx.RemoteProtocolError),
+    ],
+)
+def test_unknown_outcome(fake_gong, enroll, answer):
+    fake_gong.assign = answer
+    with pytest.raises(gong.GongUnknown):
+        enroll()
 
 
-def test_override_content_builds_per_step_overrides(sample_generated, monkeypatch):
-    monkeypatch.setattr(gong.settings, "gong_flow_id", "flow_default")
-
-    mock_client = MagicMock()
-    mock_client.__enter__.return_value = mock_client
-    mock_client.put.return_value = _mock_response(200, {"appliedOverrides": 4})
-
-    with patch.object(gong, "_client", return_value=mock_client):
-        n = gong.override_content("prosp_abc", sample_generated)
-
-    assert n == 4
-    body = mock_client.put.call_args.kwargs["json"]
-    assert body["flowId"] == "flow_default"
-    assert body["prospectId"] == "prosp_abc"
-    assert len(body["overrides"]) == 4
-    assert body["overrides"][0] == {"stepIndex": 1, "subject": "s1", "body": "b1"}
-    assert body["overrides"][3] == {"stepIndex": 4, "subject": "s4", "body": "b4"}
-
-
-def test_enroll_prospect_full_flow(sample_prospect, sample_company, sample_generated, monkeypatch):
-    monkeypatch.setattr(gong.settings, "gong_flow_id", "flow_default")
-
-    create_client = MagicMock()
-    create_client.__enter__.return_value = create_client
-    create_client.post.return_value = _mock_response(201, {"prospectId": "prosp_new"})
-
-    assign_client = MagicMock()
-    assign_client.__enter__.return_value = assign_client
-    assign_client.post.return_value = _mock_response(200, {})
-
-    override_client = MagicMock()
-    override_client.__enter__.return_value = override_client
-    override_client.put.return_value = _mock_response(200, {"appliedOverrides": 4})
-
-    with patch.object(gong, "_client", side_effect=[create_client, assign_client, override_client]):
-        result = gong.enroll_prospect(
-            sample_prospect, sample_company, sample_generated, owner_email="rep@example.com"
-        )
-
-    assert result == {"prospect_id": "prosp_new", "applied_overrides": 4}
+def test_unreadable_flow_is_a_safe_failure(fake_gong, fake_generated_draft):
+    draft = GeneratedDraft(**fake_generated_draft)
+    with pytest.raises(gong.GongError, match="could not read flow 555"):
+        gong.enroll_prospect("crm-1", draft, "rep@example.com", "555")
+    assert fake_gong.enrollments == []

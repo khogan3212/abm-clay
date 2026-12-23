@@ -1,3 +1,4 @@
+import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app
@@ -39,3 +40,36 @@ def test_clay_signal_normalizes_signal_type(sample_clay_payload, mock_gemini, mo
     # The mock was called — inspect what payload it received
     called_with = mock_gemini.call_args[0][0]
     assert called_with.signal.type == "hiring_intelligence"
+
+
+@pytest.mark.parametrize(
+    ("sent", "kept"),
+    [
+        ("", None),
+        ("  ", None),
+        ("n/a", None),
+        (None, None),
+        (["x"], None),
+        (250, 250),
+        (250.0, 250),
+        ("1,250", 1250),
+        ("51-200", "51-200"),
+        ("10,000+", "10,000+"),
+    ],
+)
+def test_employee_count_never_rejects_a_signal(
+    sample_clay_payload, mock_gemini, mock_db, sent, kept
+):
+    sample_clay_payload["company"]["employee_count"] = sent
+    r = client.post("/clay-signal", json=sample_clay_payload)
+    assert r.status_code == 200, r.text
+    assert mock_db["insert_draft"].call_args.kwargs["company"]["employee_count"] == kept
+
+
+def test_blank_and_numeric_optional_fields_are_accepted(
+    sample_clay_payload, mock_gemini, mock_db
+):
+    sample_clay_payload["prospect"] |= {"phone": 15550100, "title": " ", "crm_id": 42}
+    assert client.post("/clay-signal", json=sample_clay_payload).status_code == 200
+    saved = mock_db["insert_draft"].call_args.kwargs["prospect"]
+    assert (saved["phone"], saved["title"], saved["crm_id"]) == ("15550100", None, "42")

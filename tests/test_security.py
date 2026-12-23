@@ -4,8 +4,10 @@ import httpx
 from fastapi.testclient import TestClient
 
 from app import gemini
+from app.config import Settings
 from app.main import app, settings
 from app.schemas import ClayPayload
+from tests.conftest import TEST_ENV
 
 client = TestClient(app)
 DRAFT = "/admin/drafts/11111111-1111-1111-1111-111111111111/approve"
@@ -17,6 +19,15 @@ def test_token_required_when_set(monkeypatch, sample_clay_payload):
     assert client.post(DRAFT, headers={"X-Service-Token": "nope"}).status_code == 401
     assert client.post("/clay-signal", json=sample_clay_payload).status_code == 401
     assert client.get("/health").status_code == 200
+
+
+def test_api_docs_need_the_token_too(monkeypatch):
+    assert client.get("/docs").status_code == 200
+    monkeypatch.setattr(settings, "service_token", "s3cret")
+    for path in ("/docs", "/openapi.json"):
+        assert client.get(path).status_code == 401
+        assert client.get(path, headers={"X-Service-Token": "s3cret"}).status_code == 200
+    assert client.get("/redoc").status_code == 404
 
 
 def test_token_accepted(monkeypatch, sample_clay_payload, mock_gemini, mock_db):
@@ -45,3 +56,10 @@ def test_gemini_key_stays_out_of_errors(monkeypatch, sample_clay_payload):
         assert "test-key" not in str(e)
     else:
         raise AssertionError("expected an error")
+
+
+def test_a_developers_env_file_cannot_change_the_tests(tmp_path):
+    env = tmp_path / ".env"
+    env.write_text("".join(f"{name}=from-dotenv\n" for name in TEST_ENV))
+    assert Settings(_env_file=env) == Settings(_env_file=None)
+    assert {name.upper() for name in Settings.model_fields} == set(TEST_ENV)

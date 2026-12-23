@@ -65,6 +65,7 @@ Each maps to a slug used as both the `signal.type` value in Clay payloads and th
 
 1. Use `hiring_intelligence.md` as the reference — it's the example.
 2. Fill in **Hooks that work**, **Hooks to avoid**, **Proof points**, and at least one **sample opener** (good + bad).
+   Any `*(TODO ...)*` note you leave is kept out of the prompt.
 3. Restart the service so it loads the new text.
 4. Test by curling a payload with that `signal.type` and reviewing the Gemini output. Iterate.
 

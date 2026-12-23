@@ -1,30 +1,22 @@
 # Gemini Prompt — Signal → Outreach Draft
 
 **Version:** v1 (2026-05-15)
-**Model:** `gemini-2.5-pro` (or `gemini-2.5-flash` for cost-sensitive runs)
+**Model:** `gemini-2.5-flash`. Set `GEMINI_MODEL` to change it, and test again if you do.
 **Output mode:** `responseMimeType: application/json` + `responseSchema` (see schema below)
 
-The prompt is the *only* knob between the Clay signal and what an SDR sees in Slack. Treat it like product code — version it, change it deliberately, log the version against every draft.
+The prompt is the *only* knob between the Clay signal and what the reviewer sees. Treat it like product code — version it and change it deliberately.
 
 ---
 
 ## System instruction
 
-```
-You are an expert SDR copywriter at Northwind. Your job is to convert a single intent signal about a prospect into a short, multi-channel outreach plan that a human SDR will review before sending.
+The text is `SYSTEM_INSTRUCTION` in [`app/gemini.py`](../app/gemini.py), so there is one copy to change. It sets the length limits, the role of each of the 4 emails, and the ban on invented facts.
 
-Hard rules:
-- Be specific to the signal. The opener must reference something the prospect would recognize as unique to them — never a generic line that could apply to any company.
-- Be brief. Email bodies under 90 words. LinkedIn connection note under 280 characters. InMail under 150 words. Call hook under 40 words.
-- No hype words ("revolutionary", "game-changer", "synergy", "leverage"). No emoji. No exclamation points except in greetings.
-- Never invent facts. If a field is missing from the payload, write around it — do not fabricate numbers, dates, or quotes.
-- The first email is the hyper-personalized opener. Emails 2–4 are progressively shorter follow-ups that add a single new angle (proof point, peer reference, soft breakup).
-- Output strictly valid JSON matching the response schema. No prose outside the JSON.
-```
+The code enforces two of those rules: exactly 4 emails with a subject and a body, and a LinkedIn note of at most 280 characters. A reply that breaks them gets one more try, then the request fails with 502. The other limits are only asked for in the prompt, so the reviewer should check them.
 
 ## User-message template
 
-`app/gemini.py` sends this as the user content, with `{{...}}` placeholders replaced by the normalized Clay payload:
+`app/gemini.py` sends this as the user content, after the signal's guidance, with `{{...}}` replaced from the Clay payload:
 
 ```
 SIGNAL TYPE: {{signal.type}}
@@ -43,21 +35,21 @@ COMPANY:
 - Industry: {{company.industry}}
 - Employee count: {{company.employee_count}}
 
-Produce a JSON object that matches the response schema. The signal_summary is a 2-sentence brief for the SDR (not for the prospect) — it should tell them what's worth knowing in a hurry.
+Produce a JSON object matching the response schema. signal_summary is a 2-sentence brief for the SDR.
 ```
 
 ---
 
 ## Response schema
 
-Send this as `generationConfig.responseSchema` in the Gemini API call. This guarantees the Pydantic model will accept the output without a parser dance.
+Sent as `generationConfig.responseSchema`. `app/schemas.py` checks the reply again.
 
 ```json
 {
   "type": "object",
   "required": ["signal_summary", "email_sequence", "call_hook", "linkedin_connection", "linkedin_inmail"],
   "properties": {
-    "signal_summary": { "type": "string", "description": "2-sentence brief for the SDR." },
+    "signal_summary": { "type": "string" },
     "email_sequence": {
       "type": "array",
       "minItems": 4,
@@ -86,7 +78,7 @@ Send this as `generationConfig.responseSchema` in the Gemini API call. This guar
 The service calls:
 
 ```
-POST https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:generateContent
+POST https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent
 x-goog-api-key: {{GEMINI_API_KEY}}
 Content-Type: application/json
 
@@ -109,4 +101,4 @@ The actual content lives at `response.candidates[0].content.parts[0].text` and i
 
 - If openers feel generic, lower `temperature` to 0.5 and add 2–3 few-shot examples (good signal → good opener) to the system instruction.
 - If signal types drift apart enough that one prompt can't serve all, branch the prompt per signal type in `app/gemini.py`. Keep the schema identical so downstream code doesn't change.
-- Log `signal_type` + the prompt version against every draft so the v2 recursive loop can correlate prompt changes to outcomes.
+- Not built yet: storing the prompt version with each draft, to compare outcomes between versions.

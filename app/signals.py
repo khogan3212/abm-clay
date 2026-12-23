@@ -5,6 +5,7 @@ exposes the 'Outreach guidance for Gemini' section per signal type as a string
 that gets pasted into the Gemini prompt.
 """
 
+import re
 from pathlib import Path
 
 SIGNALS_DIR = Path(__file__).resolve().parent.parent / "docs" / "signals"
@@ -29,6 +30,15 @@ def _extract_guidance_section(md_text: str) -> str:
     return "\n".join(out).strip()
 
 
+def _drop_placeholders(guidance: str) -> str:
+    """Remove "*(TODO ...)*" notes, then any subsection left with nothing in it."""
+    text = re.sub(r"\*\(TODO.*?\)\*", "", guidance, flags=re.DOTALL)
+    text = "\n".join(line for line in text.splitlines() if "TODO" not in line)
+    parts = re.split(r"^(?=### )", text, flags=re.MULTILINE)
+    kept = [p.strip() for p in parts if re.sub(r"\A### .*", "", p).strip()]
+    return "\n\n".join(kept)
+
+
 def _load_all() -> dict[str, str]:
     contexts: dict[str, str] = {}
     if not SIGNALS_DIR.exists():
@@ -38,9 +48,8 @@ def _load_all() -> dict[str, str]:
             continue
         slug = md_path.stem
         text = md_path.read_text(encoding="utf-8")
-        guidance = _extract_guidance_section(text)
-        if guidance and "(TODO" not in guidance.split("\n\n")[0]:
-            # Only include signals whose guidance has actual content (not just TODO stubs)
+        guidance = _drop_placeholders(_extract_guidance_section(text))
+        if guidance:  # a file with only TODO notes is a stub
             contexts[slug] = guidance
     return contexts
 

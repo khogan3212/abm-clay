@@ -21,10 +21,10 @@ Fill in:
 | Region | `Oregon (US West)` (or whatever matches your existing services) |
 | PostgreSQL Version | `18` (latest stable) |
 | Datadog API Key / Region | skip |
-| Plan → Instance Type | **Free** (256 MB / 1 GB storage / $0) — or Basic-256mb if you want to avoid the 90-day reset |
+| Plan → Instance Type | **Free** (256 MB / 1 GB storage / $0) — or a paid type if you want to keep the data |
 | Storage Autoscaling / High Availability | leave disabled |
 
-**Heads up: Render's Free Postgres tier is deleted after 90 days.** Fine for MVP iteration — rebuild from this doc and re-run the schema SQL when it expires. If you'd rather not rebuild, upgrade to Basic-256mb ($6/mo) + 1 GB storage (~$0.30/mo).
+**Heads up: a free Render Postgres database [expires 30 days after creation](https://render.com/docs/free).** Render deletes it 14 days later unless you upgrade.
 
 Click **Create Database**. It takes ~1 minute to provision.
 
@@ -48,13 +48,15 @@ Copy the **External Database URL** somewhere safe.
 
 ## 3. Create the schema
 
-Render's database page has a **Connect** button (top right) → click **PSQL Command** to open a web-based psql shell. Or run [`schema.sql`](../schema.sql) from your own machine:
+Set `DATABASE_URL` in `.env` (step 4), then run [`schema.sql`](../schema.sql) from the repo root:
 
 ```bash
-psql "$DATABASE_URL" -f schema.sql
+python -m app.migrate
 ```
 
-Confirm both tables exist:
+It is safe to run again, and it updates a database made by an earlier version. On Render, `render.yaml` runs it before each deploy.
+
+To confirm, open psql:
 
 ```sql
 \dt
@@ -70,7 +72,7 @@ Copy the **External Database URL** from Render's Connections panel and paste it 
 
 If `?sslmode=require` isn't already appended, add it: Render requires SSL, and `psycopg` honors that query parameter.
 
-Verify the connection by running the test suite (which doesn't hit the DB) plus a quick manual probe:
+Verify the connection (the test suite does not use this database):
 
 ```bash
 .venv/bin/python - <<'PY'
@@ -100,10 +102,16 @@ FROM drafts ORDER BY created_at DESC LIMIT 20;
 SELECT signal_type, outcome, count(*)
 FROM feedback GROUP BY 1, 2 ORDER BY 1, 2;
 
--- Drafts still awaiting SDR response (no outcome yet)
+-- Drafts to check in Gong, then finish with POST /admin/drafts/{id}/resolve
+SELECT id, outcome, last_error, claimed_at
+FROM drafts
+WHERE outcome = 'check_gong'
+   OR (outcome = 'approving' AND claimed_at < now() - interval '10 minutes');
+
+-- Drafts still waiting for review
 SELECT id, prospect->>'email' AS email,
        extract(epoch from (now() - created_at))/3600 AS hours_pending
 FROM drafts WHERE outcome IS NULL ORDER BY created_at;
 ```
 
-The last query is what a v2 escalation cron job would run — pick rows with `hours_pending > 24` and round-robin them.
+A later version could use the last query to chase drafts older than a day.
